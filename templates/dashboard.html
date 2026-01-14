@@ -1,0 +1,176 @@
+ <!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CloudTix Distributed System</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    
+    <style>
+        body { background-color: #0f172a; color: #e2e8f0; font-family: 'Segoe UI', sans-serif; }
+        .card { background-color: #1e293b; border: 1px solid #334155; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5); }
+        .server-box { transition: all 0.3s; border-left: 5px solid; }
+        .server-master { border-color: #10b981; } /* Hijau */
+        .server-replica { border-color: #3b82f6; } /* Biru */
+        .server-lag { border-color: #ef4444; background-color: #451a1a; } /* Merah kalau data beda */
+        
+        .btn-strong { background: linear-gradient(45deg, #10b981, #059669); border: none; color: white; }
+        .btn-eventual { background: linear-gradient(45deg, #f59e0b, #d97706); border: none; color: white; }
+        .log-box { height: 200px; overflow-y: auto; font-family: monospace; font-size: 0.9rem; background: #000; border-radius: 5px; padding: 10px; border: 1px solid #333; }
+        .log-item { border-bottom: 1px solid #222; padding: 2px 0; }
+        .badge-consistent { background-color: #10b981; color: black; }
+        .badge-syncing { background-color: #ef4444; color: white; animation: blink 1s infinite; }
+        
+        @keyframes blink { 50% { opacity: 0.5; } }
+    </style>
+</head>
+<body>
+
+<div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h2 class="fw-bold"><i class="fas fa-cloud"></i> CloudTix <span class="fs-6 text-muted">Distributed System Monitor</span></h2>
+            <p class="text-secondary m-0">Simulasi Replikasi Data (Strong vs Eventual Consistency)</p>
+        </div>
+        <button onclick="resetSystem()" class="btn btn-outline-secondary btn-sm"><i class="fas fa-redo"></i> Reset Stok</button>
+    </div>
+
+    <div class="alert alert-secondary d-flex justify-content-between align-items-center" role="alert">
+        <span>Status Global System:</span>
+        <span id="global-status" class="badge rounded-pill badge-consistent px-3 py-2">CONSISTENT</span>
+    </div>
+
+    <div class="row text-center mb-4">
+        <div class="col-md-4 mb-3">
+            <div class="card h-100 server-box server-master p-3">
+                <h5 class="text-success"><i class="fas fa-database"></i> Master Node</h5>
+                <small class="text-muted">Lokasi: AWS (US-East)</small>
+                <h1 class="display-4 fw-bold my-3" id="val-master">---</h1>
+                <p>Sisa Tiket</p>
+            </div>
+        </div>
+
+        <div class="col-md-4 mb-3">
+            <div class="card h-100 server-box server-replica p-3" id="card-rep1">
+                <h5 class="text-primary"><i class="fas fa-server"></i> Replica 1</h5>
+                <small class="text-muted">Lokasi: Google Cloud (Jakarta)</small>
+                <h1 class="display-4 fw-bold my-3" id="val-rep1">---</h1>
+                <p>Sisa Tiket</p>
+            </div>
+        </div>
+
+        <div class="col-md-4 mb-3">
+            <div class="card h-100 server-box server-replica p-3" id="card-rep2">
+                <h5 class="text-info"><i class="fas fa-server"></i> Replica 2</h5>
+                <small class="text-muted">Lokasi: Azure (Singapore)</small>
+                <h1 class="display-4 fw-bold my-3" id="val-rep2">---</h1>
+                <p>Sisa Tiket</p>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-md-5 mb-3">
+            <div class="card p-4 h-100">
+                <h5 class="mb-3"><i class="fas fa-gamepad"></i> Panel Transaksi</h5>
+                
+                <div class="d-grid gap-3">
+                    <button onclick="buyTicket('strong')" class="btn btn-strong py-3 shadow-sm">
+                        <i class="fas fa-lock me-2"></i> <strong>Beli Tiket (Strong)</strong>
+                        <div class="small opacity-75">Update semua server sekaligus (Lambat tapi Aman)</div>
+                    </button>
+                    
+                    <button onclick="buyTicket('eventual')" class="btn btn-eventual py-3 shadow-sm">
+                        <i class="fas fa-history me-2"></i> <strong>Beli Tiket (Eventual)</strong>
+                        <div class="small opacity-75">Update Master dulu, Replica nyusul (Cepat tapi Beda Data)</div>
+                    </button>
+                </div>
+                <div id="loading" class="text-center mt-3 d-none">
+                    <div class="spinner-border text-light" role="status"></div>
+                    <p class="small text-muted">Memproses Transaksi...</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-md-7 mb-3">
+            <div class="card p-4 h-100">
+                <h5 class="mb-3"><i class="fas fa-terminal"></i> Server Logs (Real-time)</h5>
+                <div class="log-box" id="log-container">
+                    </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- JAVASCRIPT LOGIC ---
+    
+    // Fungsi Polling: Update data setiap 1 detik
+    setInterval(fetchStatus, 1000);
+
+    function fetchStatus() {
+        fetch('/api/status')
+            .then(response => response.json())
+            .then(data => {
+                // Update Angka
+                document.getElementById('val-master').innerText = data.master;
+                document.getElementById('val-rep1').innerText = data.replica1;
+                document.getElementById('val-rep2').innerText = data.replica2;
+
+                // Update Logs
+                const logContainer = document.getElementById('log-container');
+                logContainer.innerHTML = data.logs.map(log => `<div class="log-item">${log}</div>`).join('');
+
+                // Visualisasi Konsistensi (Warna Merah jika beda)
+                checkConsistency(data.master, data.replica1, 'card-rep1');
+                checkConsistency(data.master, data.replica2, 'card-rep2');
+                
+                // Update Badge Global
+                const badge = document.getElementById('global-status');
+                if (data.master == data.replica1 && data.master == data.replica2) {
+                    badge.className = "badge rounded-pill badge-consistent px-3 py-2";
+                    badge.innerText = "CONSISTENT (SYNCED)";
+                } else {
+                    badge.className = "badge rounded-pill badge-syncing px-3 py-2";
+                    badge.innerText = "SYNCING DATA...";
+                }
+            });
+    }
+
+    function checkConsistency(masterVal, replicaVal, elementId) {
+        const el = document.getElementById(elementId);
+        if (masterVal !== replicaVal) {
+            el.classList.add('server-lag'); // Jadi merah
+            el.classList.remove('server-replica');
+        } else {
+            el.classList.remove('server-lag'); // Balik biru
+            el.classList.add('server-replica');
+        }
+    }
+
+    function buyTicket(mode) {
+        document.getElementById('loading').classList.remove('d-none');
+        
+        fetch(`/api/buy_${mode}`, { method: 'POST' })
+            .then(res => res.json())
+            .then(data => {
+                document.getElementById('loading').classList.add('d-none');
+                // alert(data.msg); // Optional: Pop up pesan
+            })
+            .catch(err => {
+                document.getElementById('loading').classList.add('d-none');
+                console.error(err);
+            });
+    }
+
+    function resetSystem() {
+        fetch('/api/reset', { method: 'POST' });
+    }
+    
+    // Initial fetch
+    fetchStatus();
+</script>
+
+</body>
+</html>
